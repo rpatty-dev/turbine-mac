@@ -211,7 +211,13 @@
 
   // ===================== Keyboard + mouse =====================
 
-  const isStream = (t) => t instanceof HTMLVideoElement || t instanceof HTMLCanvasElement;
+  const isStream = (t) => {
+    if (t instanceof HTMLVideoElement || t instanceof HTMLCanvasElement) return true;
+    // Xbox puts a transparent input surface over the video in Remote Play.
+    return NATIVE && t instanceof Element &&
+      !t.closest("button, [role='button'], a, input, select, textarea") &&
+      !!t.closest("#game-stream")?.querySelector("video");
+  };
   const opts = { capture: true };
 
   window.addEventListener("keydown", (e) => onInput(e.code, true, e), opts);
@@ -244,7 +250,7 @@
     clearTimeout(mouseTimer);
     mouseTimer = setTimeout(() => { mouse[0] = mouse[1] = 0; refresh(); }, MOUSE_STOP_MS);
   }
-  window.addEventListener(MOVE_EVENT, onMove, opts);
+  if (!NATIVE) window.addEventListener(MOVE_EVENT, onMove, opts);
 
   // Native bridge (Turbine for Mac).
   window.__turbineMove = (dx, dy) => onMove({ movementX: dx, movementY: dy });

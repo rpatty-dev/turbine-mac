@@ -238,7 +238,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
   let renderer = Renderer()
   var stream: SCStream?
   var locked = false
+  var previousAcceptsMouseMovedEvents = false
   var accumX = 0.0, accumY = 0.0            // mouse delta since last flush
+  let lookDeadzone = 0.25                   // match the minimum push of the browser mouse mapping
+  var lastLook = (x: 0.0, y: 0.0)
+  var bridgeEmptyLookSample = false
   var sensitivity = 0.05                     // stick units per pixel of mouse motion
   var invertY = false
   var flushTimer: Timer?
@@ -448,33 +452,53 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     CGAssociateMouseAndMouseCursorPosition(on ? 0 : 1)
     on ? NSCursor.hide() : NSCursor.unhide()
     accumX = 0; accumY = 0
+    lastLook = (0, 0)
+    bridgeEmptyLookSample = false
     if on {
+      previousAcceptsMouseMovedEvents = win.acceptsMouseMovedEvents
+      win.acceptsMouseMovedEvents = true
       recenterCursor()
-      // Flush at the display rate: steady velocity from mouse speed, and 0 when the mouse is still.
+      // Flush at the display rate so mouse speed controls stick velocity.
       let t = Timer(timeInterval: 1.0 / Double(NSScreen.main?.maximumFramesPerSecond ?? 120), repeats: true) { [weak self] _ in self?.flushLook() }
       RunLoop.main.add(t, forMode: .common); flushTimer = t
     } else {
+      win.acceptsMouseMovedEvents = previousAcceptsMouseMovedEvents
       flushTimer?.invalidate(); flushTimer = nil
       web.evaluateJavaScript("window.__turbineStick && __turbineStick(0,0)")
     }
     web.evaluateJavaScript("window.__turbineLock && __turbineLock(\(on))")
   }
 
-  // Keep the (hidden) cursor at screen centre so hitting an edge can't bias the look (the "stuck looking down" bug).
+  // Keep the disassociated cursor inside the game window so AppKit can route movement to it.
   func recenterCursor() {
-    guard let s = win.screen else { return }
-    let c = CGPoint(x: s.frame.midX, y: s.frame.height - s.frame.midY)
-    CGWarpMouseCursorPosition(c)
+    guard let primaryScreen = NSScreen.screens.first else { return }
+    let content = win.convertToScreen(win.contentLayoutRect)
+    CGWarpMouseCursorPosition(CGPoint(x: content.midX, y: primaryScreen.frame.maxY - content.midY))
   }
 
-  // Send the right stick straight from accumulated mouse motion, then clear it. Camera stops the moment the mouse does.
   func flushLook() {
     guard locked else { return }
-    let clamp = { (v: Double) in max(-1, min(1, v)) }
-    let rx = clamp(accumX * sensitivity)
-    let ry = clamp(accumY * sensitivity * (invertY ? -1 : 1))
+    let x = accumX * sensitivity
+    let y = accumY * sensitivity * (invertY ? -1 : 1)
     accumX = 0; accumY = 0
-    web.evaluateJavaScript("window.__turbineStick && __turbineStick(\(rx),\(ry))")
+
+    let magnitude = hypot(x, y)
+    let look: (x: Double, y: Double)
+    if magnitude > 0 {
+      // Map low speeds above the deadzone while preserving direction and analog range.
+      let strength = lookDeadzone + (1 - lookDeadzone) * min(magnitude, 1)
+      look = (x / magnitude * strength, y / magnitude * strength)
+      bridgeEmptyLookSample = magnitude < lookDeadzone
+    } else if bridgeEmptyLookSample {
+      // Small integer deltas can arrive in alternating samples. Bridge only one empty sample.
+      bridgeEmptyLookSample = false
+      return
+    } else {
+      look = (0, 0)
+    }
+    guard look != lastLook else { return }
+    lastLook = look
+    web.evaluateJavaScript("window.__turbineStick && __turbineStick(\(look.x),\(look.y))")
   }
 
   func installMonitors() {
